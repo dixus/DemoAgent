@@ -216,7 +216,7 @@ Only populated when GR3 triggers (critical proposed). For GR2 downgrades: `evide
 3. Mock-mode request (single-user, `affectedUsers: 1`): `ticket.priority = "medium"`, `ticket.requiresApproval = false`
 4. A request with LLM returning `title: ""` (empty, fails validation): triage service either returns corrected ticket (after retry) or `{ status: "need_clarification" }` — never HTTP 500
 5. Low retrieval score request: response contains `requiresApproval: true` or `status: "need_clarification"`
-6. Run trace `schemaValidationResult.valid` matches whether the first tool call args were valid
+6. Run trace `schemaValidationResult.valid` is `false` (with `errors`) if any tool call failed validation; updated to `true` if the retry subsequently succeeded
 
 ---
 
