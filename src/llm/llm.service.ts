@@ -3,10 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { TOOLS } from './tools.definition';
-import { ToolCallProposal, TokenUsage, RetrievalResult } from '../runs/schemas/run.schema';
+import { ToolCallProposal, TokenUsage, RetrievalResult, SchemaValidationResult } from '../runs/schemas/run.schema';
 import { RagService } from '../rag/rag.service';
+import { SchemaValidationService } from '../guardrails/schema-validation.service';
 
 const MAX_ITER = 6;
+const DEFAULT_CONFIDENCE = 0.5;
 
 const SYSTEM_PROMPT = `You are a support triage agent. Analyze the user's support request and call the tools in this order:
 1. classify_intent — identify category and confidence
@@ -39,6 +41,9 @@ export interface PipelineResult {
   finalTicketDraft: TicketDraft | null;
   tokenUsage: TokenUsage | null;
   retrievalResults: RetrievalResult[];
+  schemaValidationResult: SchemaValidationResult;
+  classificationConfidence: number;
+  needClarification?: string;
 }
 
 @Injectable()
@@ -50,6 +55,7 @@ export class LlmService {
   constructor(
     private readonly config: ConfigService,
     private readonly ragService: RagService,
+    private readonly schemaValidation: SchemaValidationService,
   ) {
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey) {
@@ -75,8 +81,12 @@ export class LlmService {
     const retrievalResults: RetrievalResult[] = [];
     let finalTicketDraft: TicketDraft | null = null;
     let tokenUsage: TokenUsage | null = null;
+    let schemaValidationResult: SchemaValidationResult = { valid: true };
+    let classificationConfidence = DEFAULT_CONFIDENCE;
+    const retriedTools = new Set<string>();
+    let needClarification: string | undefined;
 
-    for (let i = 0; i < MAX_ITER; i++) {
+    outer: for (let i = 0; i < MAX_ITER; i++) {
       const response = await this.openai.chat.completions.create({
         model: this.model,
         messages,
@@ -119,10 +129,38 @@ export class LlmService {
           continue;
         }
 
+        const validation = this.schemaValidation.validate(tc.function.name, args);
+        if (!validation.valid) {
+          if (schemaValidationResult.valid) {
+            schemaValidationResult = { valid: false, errors: validation.errors };
+          }
+          if (!retriedTools.has(tc.function.name)) {
+            retriedTools.add(tc.function.name);
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({ error: `Tool call validation failed for ${tc.function.name}: ${validation.errors.join(', ')}. Please correct the arguments and call the tool again.` }),
+            });
+          } else {
+            needClarification = 'Could you provide more details about your request?';
+            break outer;
+          }
+          continue;
+        }
+
+        if (!schemaValidationResult.valid) {
+          schemaValidationResult = { valid: true };
+        }
+
         const rawLlmOutput = tc.function.arguments;
         toolCallProposals.push({ toolName: tc.function.name, args, rawLlmOutput });
 
         const result = await this.executeTool(tc.function.name, args);
+
+        if (tc.function.name === 'classify_intent') {
+          const r = result as { category: string; confidence: number };
+          classificationConfidence = r.confidence ?? DEFAULT_CONFIDENCE;
+        }
         if (tc.function.name === 'retrieve_sop') {
           const sopResult = result as { docs: Array<{ id: string; score: number; snippet: string }> };
           retrievalResults.push({
@@ -145,7 +183,7 @@ export class LlmService {
       if (composeTicketCalled) break;
     }
 
-    return { toolCallProposals, finalTicketDraft, tokenUsage, retrievalResults };
+    return { toolCallProposals, finalTicketDraft, tokenUsage, retrievalResults, schemaValidationResult, classificationConfidence, needClarification };
   }
 
   private async executeTool(
@@ -154,7 +192,7 @@ export class LlmService {
   ): Promise<unknown> {
     switch (name) {
       case 'classify_intent':
-        return { category: 'other', confidence: 0.5, entities: [] };
+        return { category: 'other', confidence: DEFAULT_CONFIDENCE, entities: [] };
       case 'propose_priority':
         return { priority: 'medium', affectedUsers: 1, impact: 'none', rationale: 'default' };
       case 'retrieve_sop': {
@@ -183,7 +221,7 @@ export class LlmService {
     return {
       toolCallProposals: [
         { toolName: 'classify_intent', args: { text: input.text }, rawLlmOutput: '...' },
-        { toolName: 'propose_priority', args: { text: input.text, classification: { category: 'other', confidence: 0.5 } }, rawLlmOutput: '...' },
+        { toolName: 'propose_priority', args: { text: input.text, classification: { category: 'other', confidence: DEFAULT_CONFIDENCE } }, rawLlmOutput: '...' },
         { toolName: 'retrieve_sop', args: { query: input.text }, rawLlmOutput: '...' },
         { toolName: 'compose_ticket', args: draft as unknown as Record<string, unknown>, rawLlmOutput: '...' },
       ],
@@ -192,6 +230,8 @@ export class LlmService {
       retrievalResults: [
         { query: input.text, chunks: docs.map((d) => ({ id: d.id, score: d.score, snippet: d.snippet })) },
       ],
+      schemaValidationResult: { valid: true },
+      classificationConfidence: DEFAULT_CONFIDENCE,
     };
   }
 }
