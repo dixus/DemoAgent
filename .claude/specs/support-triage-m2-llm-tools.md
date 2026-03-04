@@ -88,8 +88,10 @@ Replace the stub in `triage.service.ts`:
 
 | File | Change |
 |---|---|
-| `src/triage/triage.service.ts` | Replace stub: call LlmService, persist ticket + run, return response |
-| `src/app.module.ts` | Import `LlmModule` |
+| `src/triage/triage.service.ts` | Replace stub: call LlmService + RagService, persist ticket + run, return response |
+| `src/triage/triage.module.ts` | Import `RagModule` |
+
+Note: `LlmModule` is imported in `TriageModule` (not `AppModule`) — AppModule import is redundant since LlmService is only consumed within TriageModule scope.
 
 ---
 
@@ -100,8 +102,10 @@ Replace the stub in `triage.service.ts`:
 | `src/llm/llm.module.ts` | Module: provides and exports `LlmService` |
 | `src/llm/llm.service.ts` | OpenAI client, tool call loop, mock fallback |
 | `src/llm/tools.definition.ts` | OpenAI tool JSON schemas for all 4 tools |
+| `src/rag/rag.service.ts` | RagService stub — `retrieve()` returns `{ docs: [] }` in M2; replaced in M3 |
+| `src/rag/rag.module.ts` | Module: provides and exports `RagService` |
 
-**Total: 3 new files + 2 modified**
+**Total: 5 new files + 2 modified**
 
 ---
 
