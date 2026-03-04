@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run lint)",
+      "Bash(npm install --save-dev eslint@8 eslint-config-next@14.2.5)",
+      "Bash(npx vitest run src/lib/scoring/engine.test.ts)",
+      "Bash(npx vitest run)",
+      "Bash(npm install zustand)",
+      "Bash(npm install -D tailwindcss postcss autoprefixer @vitejs/plugin-react @testing-library/react @testing-library/user-event @testing-library/jest-dom jsdom)",
+      "Bash(node -e \"console.log\\(require\\(''./node_modules/tailwindcss/package.json''\\).version\\)\")",
+      "Bash(npm install -D @tailwindcss/postcss)",
+      "Bash(npm install recharts)",
+      "WebFetch(domain:www.anthropic.com)",
+      "WebFetch(domain:github.com)",
+      "Bash(where pdftotext)",
+      "Bash(where mutool)",
+      "Bash(python -c \"import pypdf; print\\(''pypdf ok''\\)\")",
+      "Bash(python -c \"import fitz; print\\(''pymupdf ok''\\)\")",
+      "WebFetch(domain:smartscope.blog)"
+    ],
+    "additionalDirectories": [
+      "d:\\Repo\\Framework\\.claude\\skills"
+    ]
+  }
+}

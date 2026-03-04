@@ -1,0 +1,161 @@
+# PRD: Cloud-native Support Triage Agent (Demo MVP)
+
+## 0. Ziel
+Baue ein kleines, produktionsnahes Demo-System, das eingehende Support-Anfragen automatisiert triagiert:
+- Kategorie/Intent erkennen
+- Priorität vorschlagen und deterministisch policy-gaten
+- passende SOP/FAQ-Passagen per RAG finden
+- strukturiertes Ticket erzeugen und speichern
+- vollständiges Observability-Log pro Run
+
+Fokus: Architektur + Guardrails + Cloud-native Packaging, nicht UI.
+
+## 1. Zielgruppe & Szenario
+- Interner IT/Support in einem B2B SaaS Unternehmen
+- Input: unstrukturierte Anfrage (Text)
+- Output: strukturiertes Ticket + Vorschläge/Next Steps + Quellen
+
+## 2. Scope (MVP)
+### In Scope
+1) REST API mit NestJS:
+   - POST /triage
+   - GET /tickets/:id
+   - GET /runs/:id (Observability/Trace)
+2) Tool Calling (LLM entscheidet nur Vorschlag):
+   - classify_intent()
+   - propose_priority()
+   - retrieve_sop()
+   - create_ticket()
+3) RAG:
+   - SOP/FAQ Dokumente lokal als JSON/Markdown
+   - Chunking + Embeddings + Vector Store (lokal; z.B. sqlite + simple vector store oder in-memory; optional: Elasticsearch)
+4) Guardrails:
+   - Schema Validation (zod/class-validator)
+   - Policy Gate (Critical nur bei definierten Kriterien)
+   - Two-Phase optional: wenn Critical -> "requires_approval": true statt direkt "critical"
+5) Logging/Observability:
+   - Speichere pro Run: input, tool_calls, validation_result, policy_decisions, retrieved_sources, final_output, token/cost estimate (falls möglich)
+
+### Out of Scope (für MVP)
+- Auth/SSO
+- UI/Frontend
+- Voice
+- Multi-tenant
+- echte Ticket-System Integration (Jira/Zendesk) – optional Stub
+
+## 3. Funktionale Anforderungen
+### FR1: Triage Endpoint
+POST /triage
+Request:
+{
+  "userId": "u123",
+  "text": "Login geht nicht, 2FA hängt seit heute. Betrifft 12 Kollegen.",
+  "context": { "product": "app", "tier": "enterprise" }
+}
+
+Response:
+{
+  "runId": "run_...",
+  "ticket": {
+    "id": "tck_...",
+    "title": "...",
+    "category": "login|billing|bug|other",
+    "priority": "low|medium|high|critical",
+    "requiresApproval": true|false,
+    "summary": "...",
+    "nextSteps": ["...","..."],
+    "sources": [{"id":"SOP-2","snippet":"..."}]
+  }
+}
+
+### FR2: Ticket Persistence
+- Speichere Ticket in MongoDB (docker-compose)
+- Ticket enthält: id, timestamps, userId, text, classification, priority, sources, decision_log_ref
+
+### FR3: Run Trace
+GET /runs/:id liefert:
+- raw input
+- tool call proposals (LLM output)
+- schema validation result
+- policy gate decision
+- retrieval scores + selected docs
+- final response payload
+
+### FR4: RAG
+- Dokumente: /data/sop/*.md oder json
+- Chunking: 400-800 tokens equivalent (simple split by headings/paragraphs ok)
+- Retrieval: top_k=5
+- Add citations requirement: Answer must include sources; if retrieval confidence low -> escalate / ask clarifying question
+
+### FR5: Escalation / Clarification
+Wenn:
+- retrieval_score < threshold ODER
+- top_k widersprüchlich ODER
+- intent confidence niedrig
+Dann:
+- setze ticket.requiresApproval=true oder return "need_clarification" mit 1 Rückfrage.
+
+## 4. Guardrails (konkret)
+### GR1: Schema Validation
+- Validate tool-call args: title len, enum category/priority, affectedUsers int >=1
+- Reject invalid tool proposals, optionally retry once with a "fix schema" prompt.
+
+### GR2: Policy Gate (deterministisch)
+Rules:
+- priority="critical" nur wenn (affectedUsers >= 50) ODER (tier == "enterprise" UND impact == "service_down")
+- sonst downgrade to "high" oder mark requiresApproval=true
+- never set critical if text contains only single-user issue
+
+### GR3: Two-Phase for Critical
+- If model proposes critical, system returns:
+  - priority="high"
+  - requiresApproval=true
+  - approvalReason + evidence
+(No automatic critical in MVP)
+
+## 5. Nicht-funktionale Anforderungen
+- Node.js 20+, NestJS
+- Typescript strict
+- Dockerfile + docker-compose (API + MongoDB)
+- Health endpoint /health
+- Basic rate limiting for /triage
+- Unit tests for policy gate + validation
+- Minimal integration test for /triage
+
+## 6. Tech Stack Vorschlag
+- NestJS, Typescript
+- MongoDB
+- Vector store: simple in-memory + embeddings cache (MVP)
+- LLM provider: OpenAI/Anthropic (env-based)
+- Embeddings: provider embeddings OR local simple embedding stub (if no key)
+- Logging: Mongo collection "runs" or file log + DB ref
+- Optional: Elasticsearch for doc indexing (stretch goal)
+
+## 7. Prompting/LLM Contract (wichtig)
+- LLM outputs ONLY tool-call proposals as JSON (no free-form execution)
+- Tools:
+  1) classify_intent(text, context) -> {category, confidence, entities}
+  2) propose_priority(text, context) -> {priority, affectedUsers, impact, rationale}
+  3) retrieve_sop(query, filters) -> {docs:[{id,snippet,score}]}
+  4) compose_ticket(input, classification, priority, docs) -> TicketDraft JSON
+- System enforces: validation + policy gate + escalation
+
+## 8. Akzeptanzkriterien (MVP Done)
+- POST /triage liefert immer strukturiertes Ergebnis oder need_clarification
+- Keine critical-Priorität ohne requiresApproval=true
+- RAG Quellen werden immer zurückgegeben oder es wird eskaliert
+- Runs sind nachvollziehbar (GET /runs/:id)
+- Docker compose startet lokal in < 1 min und Endpoint funktioniert
+
+## 9. Milestones
+M1 (2-3h): NestJS skeleton + endpoints + mongo models
+M2 (2-3h): Tool calling contract + mock LLM
+M3 (2-4h): RAG minimal (docs ingest + retrieval)
+M4 (2-3h): Guardrails (schema + policy + two-phase)
+M5 (1-2h): Observability + tests + docker polish
+
+## 10. Stretch Goals
+- Add Elasticsearch for hybrid search (BM25 + vector)
+- Add streaming responses
+- Add minimal UI (optional)
+- Add LangChain/LangGraph implementation as alternate runner
