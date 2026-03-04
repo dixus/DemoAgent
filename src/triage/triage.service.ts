@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { nanoid } from 'nanoid';
 import { LlmService } from '../llm/llm.service';
-import { RagService } from '../rag/rag.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { RunsService } from '../runs/runs.service';
 import { TriageRequestDto } from './dto/triage-request.dto';
@@ -12,7 +11,6 @@ import { TicketCategory, TicketPriority } from '../common/types';
 export class TriageService {
   constructor(
     private readonly llmService: LlmService,
-    private readonly ragService: RagService,
     private readonly ticketsService: TicketsService,
     private readonly runsService: RunsService,
   ) {}
@@ -20,10 +18,11 @@ export class TriageService {
   async triage(dto: TriageRequestDto): Promise<TriageResponseDto> {
     const runId = `run_${nanoid()}`;
 
-    const result = await this.llmService.runTriagePipeline(
-      { userId: dto.userId, text: dto.text, context: dto.context as Record<string, string> | undefined },
-      this.ragService,
-    );
+    const result = await this.llmService.runTriagePipeline({
+      userId: dto.userId,
+      text: dto.text,
+      context: dto.context as Record<string, string> | undefined,
+    });
 
     const draft = result.finalTicketDraft ?? {
       title: 'Support Request',
@@ -44,6 +43,7 @@ export class TriageService {
       requiresApproval: draft.requiresApproval ?? false,
       summary: draft.summary,
       nextSteps: draft.nextSteps,
+      // TODO M3: join score from RAG response
       sources: draft.sources.map((s) => ({ id: s.id, snippet: s.snippet, score: 0 })),
       runId,
     });
@@ -72,7 +72,7 @@ export class TriageService {
         requiresApproval: draft.requiresApproval ?? false,
         reason: 'placeholder',
       },
-      retrievalResults: [],
+      retrievalResults: result.retrievalResults,
       finalOutput: responsePayload as unknown as Record<string, unknown>,
       tokenUsage: result.tokenUsage,
     });

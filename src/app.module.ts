@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { HealthController } from './health/health.controller';
+import { RagModule } from './rag/rag.module';
 import { TriageModule } from './triage/triage.module';
 import { TicketsModule } from './tickets/tickets.module';
 import { RunsModule } from './runs/runs.module';
@@ -16,6 +17,7 @@ import { RunsModule } from './runs/runs.module';
       }),
       inject: [ConfigService],
     }),
+    RagModule,
     TriageModule,
     TicketsModule,
     RunsModule,

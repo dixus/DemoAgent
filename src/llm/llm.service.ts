@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { TOOLS } from './tools.definition';
-import { ToolCallProposal, TokenUsage } from '../runs/schemas/run.schema';
+import { ToolCallProposal, TokenUsage, RetrievalResult } from '../runs/schemas/run.schema';
 import { RagService } from '../rag/rag.service';
 
 const MAX_ITER = 6;
@@ -38,6 +38,7 @@ export interface PipelineResult {
   toolCallProposals: ToolCallProposal[];
   finalTicketDraft: TicketDraft | null;
   tokenUsage: TokenUsage | null;
+  retrievalResults: RetrievalResult[];
 }
 
 @Injectable()
@@ -46,7 +47,10 @@ export class LlmService {
   private readonly openai: OpenAI | null;
   private readonly model: string;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    private readonly ragService: RagService,
+  ) {
     const apiKey = this.config.get<string>('OPENAI_API_KEY');
     if (!apiKey) {
       this.logger.warn('OPENAI_API_KEY not set — using mock LLM responses');
@@ -57,7 +61,7 @@ export class LlmService {
     this.model = this.config.get<string>('OPENAI_MODEL', 'gpt-4o');
   }
 
-  async runTriagePipeline(input: TriageInput, ragService: RagService): Promise<PipelineResult> {
+  async runTriagePipeline(input: TriageInput): Promise<PipelineResult> {
     if (!this.openai) {
       return this.mockResult(input);
     }
@@ -68,6 +72,7 @@ export class LlmService {
     ];
 
     const toolCallProposals: ToolCallProposal[] = [];
+    const retrievalResults: RetrievalResult[] = [];
     let finalTicketDraft: TicketDraft | null = null;
     let tokenUsage: TokenUsage | null = null;
 
@@ -117,7 +122,14 @@ export class LlmService {
         const rawLlmOutput = tc.function.arguments;
         toolCallProposals.push({ toolName: tc.function.name, args, rawLlmOutput });
 
-        const result = await this.executeTool(tc.function.name, args, ragService);
+        const result = await this.executeTool(tc.function.name, args);
+        if (tc.function.name === 'retrieve_sop') {
+          const sopResult = result as { docs: Array<{ id: string; score: number; snippet: string }> };
+          retrievalResults.push({
+            query: args.query as string,
+            chunks: sopResult.docs.map((d) => ({ id: d.id, score: d.score, snippet: d.snippet })),
+          });
+        }
         if (tc.function.name === 'compose_ticket') {
           finalTicketDraft = args as unknown as TicketDraft;
           composeTicketCalled = true;
@@ -133,21 +145,22 @@ export class LlmService {
       if (composeTicketCalled) break;
     }
 
-    return { toolCallProposals, finalTicketDraft, tokenUsage };
+    return { toolCallProposals, finalTicketDraft, tokenUsage, retrievalResults };
   }
 
   private async executeTool(
     name: string,
     args: Record<string, unknown>,
-    ragService: RagService,
   ): Promise<unknown> {
     switch (name) {
       case 'classify_intent':
         return { category: 'other', confidence: 0.5, entities: [] };
       case 'propose_priority':
         return { priority: 'medium', affectedUsers: 1, impact: 'none', rationale: 'default' };
-      case 'retrieve_sop':
-        return ragService.retrieve(args.query as string, 5);
+      case 'retrieve_sop': {
+        const { docs } = await this.ragService.retrieve(args.query as string, 5);
+        return { docs };
+      }
       case 'compose_ticket':
         return { success: true };
       default:
@@ -155,7 +168,8 @@ export class LlmService {
     }
   }
 
-  private mockResult(input: TriageInput): PipelineResult {
+  private async mockResult(input: TriageInput): Promise<PipelineResult> {
+    const { docs } = await this.ragService.retrieve(input.text, 5);
     const draft: TicketDraft = {
       title: '[MOCK] Support Request',
       category: 'other',
@@ -164,17 +178,20 @@ export class LlmService {
       impact: 'none',
       summary: input.text,
       nextSteps: ['Review manually'],
-      sources: [],
+      sources: docs.map((d) => ({ id: d.id, snippet: d.snippet })),
     };
     return {
       toolCallProposals: [
         { toolName: 'classify_intent', args: { text: input.text }, rawLlmOutput: '...' },
         { toolName: 'propose_priority', args: { text: input.text, classification: { category: 'other', confidence: 0.5 } }, rawLlmOutput: '...' },
-        { toolName: 'retrieve_sop', args: { query: 'general' }, rawLlmOutput: '...' },
+        { toolName: 'retrieve_sop', args: { query: input.text }, rawLlmOutput: '...' },
         { toolName: 'compose_ticket', args: draft as unknown as Record<string, unknown>, rawLlmOutput: '...' },
       ],
       finalTicketDraft: draft,
       tokenUsage: null,
+      retrievalResults: [
+        { query: input.text, chunks: docs.map((d) => ({ id: d.id, score: d.score, snippet: d.snippet })) },
+      ],
     };
   }
 }
