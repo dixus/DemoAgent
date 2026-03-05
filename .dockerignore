@@ -1,0 +1,8 @@
+node_modules
+.env
+*.spec.ts
+test/
+.claude/
+data/
+dist/
+coverage/

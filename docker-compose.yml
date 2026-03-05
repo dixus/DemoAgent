@@ -9,9 +9,20 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data:ro  # SOP docs — requires data/ to exist on host
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
   mongo:
     image: mongo:7
+    ports:
+      - "27017:27017"
     volumes:
       - mongo-data:/data/db
     healthcheck:
